@@ -1,0 +1,76 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # OIDC tokens for both clouds
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  cloud-run:
+    name: GCP Cloud Run
+    runs-on: ubuntu-latest
+    # Skips until the variables from `terraform output` in infra/gcp are set
+    if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Build and push
+        run: |
+          registry="${{ vars.GCP_IMAGE_REPOSITORY }}"
+          gcloud auth configure-docker "${registry%%/*}" --quiet
+          docker build -t "$registry:${{ github.sha }}" app
+          docker push "$registry:${{ github.sha }}"
+      - name: Deploy
+        run: |
+          gcloud run deploy "${{ vars.GCP_SERVICE || 'multicloud-run' }}" \
+            --image "${{ vars.GCP_IMAGE_REPOSITORY }}:${{ github.sha }}" \
+            --region "${{ vars.GCP_REGION || 'asia-south1' }}" \
+            --update-env-vars "APP_VERSION=${{ github.sha }}" --quiet
+      - name: Check the new revision
+        run: |
+          url=$(gcloud run services describe "${{ vars.GCP_SERVICE || 'multicloud-run' }}" \
+            --region "${{ vars.GCP_REGION || 'asia-south1' }}" --format 'value(status.url)')
+          curl -fsS "$url/" | grep "${{ github.sha }}"
+
+  container-apps:
+    name: Azure Container Apps
+    runs-on: ubuntu-latest
+    if: vars.AZURE_CLIENT_ID != ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Build and push
+        run: |
+          az acr login --name "${{ vars.AZURE_REGISTRY }}"
+          docker build -t "${{ vars.AZURE_REGISTRY }}/app:${{ github.sha }}" app
+          docker push "${{ vars.AZURE_REGISTRY }}/app:${{ github.sha }}"
+      - name: Deploy
+        run: |
+          az containerapp update \
+            --name "${{ vars.AZURE_CONTAINER_APP }}" \
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
+            --image "${{ vars.AZURE_REGISTRY }}/app:${{ github.sha }}" \
+            --set-env-vars "APP_VERSION=${{ github.sha }}"
+      - name: Check the new revision
+        run: |
+          fqdn=$(az containerapp show --name "${{ vars.AZURE_CONTAINER_APP }}" \
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" --query properties.configuration.ingress.fqdn -o tsv)
+          for i in $(seq 1 12); do curl -fsS "https://$fqdn/" | grep -q "${{ github.sha }}" && exit 0; sleep 10; done
+          exit 1

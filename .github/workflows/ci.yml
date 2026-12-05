@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit tests
+        run: cd app && python3 -m unittest -v
+      - name: Build and run the image
+        run: |
+          docker build -t multicloud-run app
+          docker run -d --name app -p 8080:8080 -e K_SERVICE=ci -e K_REVISION=ci-1 multicloud-run
+          for i in $(seq 1 10); do curl -fsS localhost:8080/healthz && break; sleep 1; done
+          curl -fsS localhost:8080/ | grep '"cloud": "gcp"'
+
+  terraform:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        stack: [gcp, azure]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.9"
+      - run: terraform fmt -check -recursive -diff infra/${{ matrix.stack }}
+      - run: terraform -chdir=infra/${{ matrix.stack }} init -backend=false -input=false
+      - run: terraform -chdir=infra/${{ matrix.stack }} validate
+      - uses: terraform-linters/setup-tflint@v4
+      - run: |
+          tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
+          tflint --chdir=infra/${{ matrix.stack }} --config "$GITHUB_WORKSPACE/.tflint.hcl"
