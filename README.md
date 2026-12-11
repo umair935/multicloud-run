@@ -15,6 +15,15 @@ The app reports which platform it is running on, so after a deploy both URLs ret
  "service": "multicloud-run", "revision": "multicloud-run-00004-xyz", "region": "asia-south1"}
 ```
 
+<p align="center"><img src="docs/images/poster.jpg" alt="multicloud-run overview" width="460"></p>
+
+## Screenshots
+
+<p>
+  <img src="docs/images/01-one-container-on-google-cloud-run.jpg" alt="One container on Google Cloud Run" width="49%">
+  <img src="docs/images/02-and-on-azure-container-apps.jpg" alt="And on Azure Container Apps" width="49%">
+</p>
+
 ## Architecture
 
 ```mermaid
